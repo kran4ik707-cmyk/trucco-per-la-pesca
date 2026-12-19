@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Fishing Bot</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #121212;
+    overflow: hidden;
+    font-family: -apple-system, Roboto, sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    touch-action: none;
+  }
+  #overlay-root { position: fixed; inset: 0; pointer-events: none; }
+  .interactive { pointer-events: auto; }
+
+  #roi {
+    position: absolute; left: 30px; top: 120px;
+    width: 260px; height: 100px;
+    border: 2px dashed #00e5ff;
+    outline: 2px solid #fff;
+    background: rgba(0, 229, 255, 0.10);
+    box-sizing: border-box; cursor: move; z-index: 10; touch-action: none;
+  }
+  #roi .roi-label {
+    position: absolute; left: 6px; top: -22px;
+    font-size: 11px; font-weight: bold; color: #00e5ff;
+    text-shadow: 0 0 4px #000, 0 0 2px #000; white-space: nowrap;
+  }
+  #roi .roi-handle {
+    position: absolute; right: -12px; bottom: -12px;
+    width: 26px; height: 26px; background: #00e5ff;
+    border-radius: 50%; border: 3px solid #fff;
+    box-sizing: border-box; cursor: nwse-resize; touch-action: none;
+  }
+
+  .marker {
+    position: absolute; width: 48px; height: 48px;
+    border-radius: 50%; border: 3px solid #ffffff;
+    outline: 2px solid #000000; color: #fff;
+    font-weight: bold; font-size: 20px;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 3px 12px rgba(0,0,0,0.7);
+    cursor: move; box-sizing: border-box; z-index: 20; touch-action: none;
+    transition: transform 0.08s;
+  }
+  .marker[data-id="1"] { background: #e63946; }
+  .marker[data-id="2"] { background: #2a9d8f; }
+  .marker[data-id="3"] { background: #f4a261; }
+  .marker[data-id="4"] { background: #7b2cbf; }
+  .marker.active { transform: scale(1.15); border-color: #ffff00; }
+
+  #panel {
+    position: absolute; right: 8px; top: 120px; width: 170px;
+    background: rgba(20, 22, 34, 0.95);
+    border: 1px solid #3a3f5c; border-radius: 12px;
+    padding: 10px; color: #e0e0e0; font-size: 13px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.5);
+    z-index: 30;
+  }
+  #panel.collapsed { width: 48px; height: 48px; padding: 0; border-radius: 50%; overflow: hidden; }
+  #panel.collapsed .panel-content { display: none; }
+  #panel.collapsed #collapse-btn {
+    width: 48px; height: 48px; border-radius: 50%;
+    display: flex; align-items: center; justify-content: center; margin: 0;
+  }
+  #collapse-btn {
+    background: #2a2f4a; border: none; color: #fff;
+    border-radius: 6px; padding: 4px 8px; cursor: pointer; font-size: 14px;
+  }
+  #panel button.ctrl {
+    width: 100%; padding: 9px 0; margin-bottom: 6px;
+    border: none; border-radius: 8px; font-size: 14px;
+    font-weight: bold; cursor: pointer;
+  }
+  #start-btn { background: #22c55e; color: #000; }
+  #stop-btn  { background: #ef4444; color: #fff; }
+  #reset-btn { background: #3a3f5c; color: #e0e0e0; font-size: 12px; padding: 6px 0; }
+
+  #log {
+    margin-top: 8px; height: 80px; overflow-y: auto;
+    background: #0e101a; border-radius: 6px; padding: 4px;
+    font-size: 11px; color: #8be9fd; line-height: 1.3;
+  }
+</style>
+</head>
+<body>
+
+<div id="overlay-root">
+
+  <div id="roi" class="interactive">
+    <div class="roi-label">ЗОНА НАБЛЮДЕНИЯ (ROI)</div>
+    <div class="roi-handle" id="roi-handle"></div>
+  </div>
+
+  <div class="marker interactive" data-id="1">1</div>
+  <div class="marker interactive" data-id="2">2</div>
+  <div class="marker interactive" data-id="3">3</div>
+  <div class="marker interactive" data-id="4">4</div>
+
+  <div id="panel" class="interactive">
+    <button id="collapse-btn">≡</button>
+    <div class="panel-content">
+      <div style="margin-bottom:8px;font-weight:bold;">Fishing Bot</div>
+      <button id="start-btn" class="ctrl">▶ СТАРТ</button>
+      <button id="stop-btn" class="ctrl">■ СТОП</button>
+      <button id="reset-btn" class="ctrl">Сбросить позиции</button>
+      <div id="log"></div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const logEl = $('#log');
+function log(m) {
+  const t = new Date().toLocaleTimeString('ru-RU');
+  logEl.innerHTML += `<div>[${t}] ${m}</div>`;
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+const KEY = 'fb-layout-v4';
+let layout = {};
+try { layout = JSON.parse(localStorage.getItem(KEY)) || {}; } catch {}
+
+function save() { localStorage.setItem(KEY, JSON.stringify(layout)); }
+
+function makeDraggable(el, onMove) {
+  let startX=0, startY=0, origL=0, origT=0, drag=false;
+  el.addEventListener('pointerdown', (e) => {
+    if (e.target.classList.contains('roi-handle')) return;
+    drag = true; el.classList.add('active');
+    const r = el.getBoundingClientRect();
+    origL = r.left; origT = r.top;
+    startX = e.clientX; startY = e.clientY;
+    el.setPointerCapture(e.pointerId);
+    e.preventDefault(); e.stopPropagation();
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    let nl = origL + (e.clientX - startX);
+    let nt = origT + (e.clientY - startY);
+    nl = Math.max(0, Math.min(window.innerWidth - el.offsetWidth, nl));
+    nt = Math.max(0, Math.min(window.innerHeight - el.offsetHeight, nt));
+    el.style.left = nl + 'px';
+    el.style.top  = nt + 'px';
+    if (onMove) onMove(nl, nt);
+  });
+  const end = (e) => { if (!drag) return; drag=false; el.classList.remove('active'); el.releasePointerCapture(e.pointerId); };
+  el.addEventListener('pointerup', end);
+  el.addEventListener('pointercancel', end);
+}
+
+const roi = $('#roi');
+if (layout.roi) {
+  roi.style.left = layout.roi.left+'px'; roi.style.top = layout.roi.top+'px';
+  roi.style.width = layout.roi.width+'px'; roi.style.height = layout.roi.height+'px';
+}
+makeDraggable(roi, (l,t) => { layout.roi = {left:l, top:t, width:roi.offsetWidth, height:roi.offsetHeight}; save(); });
+
+let resizing=false, rsX=0, rsY=0, rsW=0, rsH=0;
+const handle = $('#roi-handle');
+handle.addEventListener('pointerdown', (e) => {
+  resizing=true; handle.setPointerCapture(e.pointerId);
+  rsX=e.clientX; rsY=e.clientY; rsW=roi.offsetWidth; rsH=roi.offsetHeight;
+  e.preventDefault(); e.stopPropagation();
+});
+handle.addEventListener('pointermove', (e) => {
+  if (!resizing) return;
+  roi.style.width = Math.max(40, rsW + e.clientX - rsX) + 'px';
+  roi.style.height = Math.max(30, rsH + e.clientY - rsY) + 'px';
+});
+const endRs = (e) => {
+  if (!resizing) return; resizing=false; handle.releasePointerCapture(e.pointerId);
+  layout.roi = {left:parseFloat(roi.style.left), top:parseFloat(roi.style.top), width:roi.offsetWidth, height:roi.offsetHeight};
+  save();
+};
+handle.addEventListener('pointerup', endRs);
+handle.addEventListener('pointercancel', endRs);
+
+document.querySelectorAll('.marker').forEach((m) => {
+  const id = m.dataset.id;
+  const saved = layout['m'+id];
+  const vw = window.innerWidth, vh = window.innerHeight;
+  const def = {1:{left:vw*0.18,top:vh*0.55},2:{left:vw*0.48,top:vh*0.55},3:{left:vw*0.33,top:vh*0.70},4:{left:vw*0.68,top:vh*0.70}};
+  const pos = saved || def[id];
+  m.style.left = pos.left+'px'; m.style.top = pos.top+'px';
+  makeDraggable(m, (l,t) => { layout['m'+id]={left:l,top:t}; save(); });
+});
+
+$('#collapse-btn').addEventListener('click', () => {
+  const p = $('#panel');
+  p.classList.toggle('collapsed');
+  $('#collapse-btn').textContent = p.classList.contains('collapsed') ? '▶' : '≡';
+});
+
+$('#start-btn').addEventListener('click', () => {
+  log('СТАРТ (заглушка — нативный код будет позже)');
+  if (window.AndroidBridge?.startBot) window.AndroidBridge.startBot();
+});
+$('#stop-btn').addEventListener('click', () => {
+  log('СТОП');
+  if (window.AndroidBridge?.stopBot) window.AndroidBridge.stopBot();
+});
+$('#reset-btn').addEventListener('click', () => {
+  localStorage.removeItem(KEY);
+  location.reload();
+});
+
+log('Готово. Двигай ROI и маркеры.');
+</script>
+</body>
+</html>
